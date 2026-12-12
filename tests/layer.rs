@@ -6,7 +6,14 @@ use serde_json::{Value, json};
 use xfetch_layer_api::{LayerDescription, LayerRequest, LayerResponse};
 
 fn call(request: &LayerRequest) -> Vec<u8> {
-    let output = Command::new(env!("CARGO_BIN_EXE_xfetch-layer-security"))
+    call_with(
+        Command::new(env!("CARGO_BIN_EXE_xfetch-layer-security")),
+        request,
+    )
+}
+
+fn call_with(mut command: Command, request: &LayerRequest) -> Vec<u8> {
+    let output = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -24,6 +31,10 @@ fn call(request: &LayerRequest) -> Vec<u8> {
 }
 
 fn inventory(args: &[&str]) -> LayerResponse {
+    serde_json::from_slice(&call(&inventory_request(args))).unwrap()
+}
+
+fn inventory_request(args: &[&str]) -> LayerRequest {
     let argv = std::iter::once("inventory")
         .chain(args.iter().copied())
         .map(str::to_owned)
@@ -32,7 +43,7 @@ fn inventory(args: &[&str]) -> LayerResponse {
     request
         .env
         .insert("XFETCH_VERSION".to_string(), "1.0.5".to_string());
-    serde_json::from_slice(&call(&request)).unwrap()
+    request
 }
 
 fn successful(response: LayerResponse) -> String {
@@ -76,6 +87,83 @@ fn collects_only_versioned_inventory_fields() {
 }
 
 #[test]
+fn missing_openssh_allows_collection_but_blocks_signing_and_verification() {
+    let directory = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| -> LayerResponse {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xfetch-layer-security"));
+        command.env_remove("PATH");
+        serde_json::from_slice(&call_with(command, &inventory_request(args))).unwrap()
+    };
+
+    let report = directory.path().join("inventory.json");
+    let collected = successful(run(&[]));
+    let inventory: Value = serde_json::from_str(&collected).unwrap();
+    assert_eq!(inventory["schema_version"], 1);
+    std::fs::write(&report, collected).unwrap();
+
+    // Existing files let both operations reach the OpenSSH lookup.
+    let fixture = directory.path().join("placeholder");
+    std::fs::write(&fixture, "test").unwrap();
+    let signed = run(&["sign", path(&report), "--key", path(&fixture)]);
+    let verified = run(&[
+        "verify",
+        path(&report),
+        "--signature",
+        path(&fixture),
+        "--allowed-signers",
+        path(&fixture),
+        "--identity",
+        "ci@example.org",
+    ]);
+    let compared = run(&[
+        "compare",
+        path(&report),
+        path(&report),
+        "--before-signature",
+        path(&fixture),
+        "--after-signature",
+        path(&fixture),
+        "--allowed-signers",
+        path(&fixture),
+        "--identity",
+        "ci@example.org",
+    ]);
+    for response in [signed, verified, compared] {
+        assert_eq!(response.exit_code, 1);
+        assert!(response.stdout.is_empty());
+        assert!(
+            response.stderr.contains("ssh-keygen was not found"),
+            "{}",
+            response.stderr
+        );
+    }
+}
+
+#[test]
+fn invalid_arguments_do_not_echo_control_characters() {
+    let response = inventory(&["--unknown\noption"]);
+    assert_eq!(response.exit_code, 2);
+    assert!(response.stdout.is_empty());
+    assert!(!response.stderr.contains('\n'));
+    assert!(response.stderr.contains("--help"));
+}
+
+#[test]
+fn metadata_errors_keep_path_controls_visible() {
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("missing\nfile\u{202e}");
+    let request = LayerRequest::command(
+        "security",
+        "security",
+        vec!["metadata".into(), path(&missing).into()],
+    );
+    let response: LayerResponse = serde_json::from_slice(&call(&request)).unwrap();
+    assert_eq!(response.exit_code, 1);
+    assert!(response.stdout.is_empty());
+    assert!(response.stderr.contains(r"missing\nfile\u{202e}"));
+}
+
+#[test]
 fn catalog_matches_the_manifest_and_package() {
     let manifest: Value = serde_json::from_str(include_str!("../xfetch-layer.json")).unwrap();
     let catalog: Value = serde_json::from_str(include_str!("../index.json")).unwrap();
@@ -115,6 +203,12 @@ fn signs_verifies_and_compares_exact_report_bytes() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 
     let trust = at("allowed signers");
     let public_key = std::fs::read_to_string(at("test key.pub")).unwrap();

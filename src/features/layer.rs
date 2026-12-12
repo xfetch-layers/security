@@ -5,7 +5,7 @@ use xfetch_layer_api::{
     write_layer_description, write_layer_response,
 };
 
-use super::registry;
+use super::{registry, terminal};
 
 const MAX_REQUEST_BYTES: u64 = 128 * 1024;
 const DESCRIPTION: &str = env!("CARGO_PKG_DESCRIPTION");
@@ -56,7 +56,20 @@ fn command(request: &LayerRequest) -> LayerResponse {
     ) {
         Ok(matches) => matches,
         Err(error) if !error.use_stderr() => return LayerResponse::text(error.to_string()),
-        Err(error) => return failure(2, error.to_string()),
+        // Clap can echo arguments in its multiline usage message.
+        Err(_) if argv.iter().any(|arg| arg.contains(terminal::needs_escape)) => {
+            return failure(
+                2,
+                "invalid arguments; see xfetch security --help".to_owned(),
+            );
+        }
+        Err(error) => {
+            return LayerResponse {
+                exit_code: 2,
+                stderr: error.to_string(),
+                ..LayerResponse::default()
+            };
+        }
     };
     let Some((name, matches)) = matches.subcommand() else {
         return failure(2, "missing feature".to_owned());
@@ -73,7 +86,7 @@ fn command(request: &LayerRequest) -> LayerResponse {
 fn failure(exit_code: i32, stderr: String) -> LayerResponse {
     LayerResponse {
         exit_code,
-        stderr,
+        stderr: terminal::field(&stderr).into_owned(),
         ..LayerResponse::default()
     }
 }
