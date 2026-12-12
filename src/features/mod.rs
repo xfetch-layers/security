@@ -1,6 +1,7 @@
 mod feature;
 mod layer;
 mod registry;
+mod terminal;
 
 use feature::Feature;
 

@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use super::platform::PlatformDetails;
+use crate::features::terminal::field;
 
 #[derive(Serialize)]
 pub(super) struct Report {
@@ -105,16 +106,16 @@ fn timestamp(time: std::io::Result<SystemTime>) -> Option<Timestamp> {
 
 pub(super) fn to_human(report: &Report) -> String {
     let mut output = String::new();
-    let _ = writeln!(output, "Path: {}", report.path);
+    let _ = writeln!(output, "Path: {}", field(&report.path));
     if let Some(name) = &report.name {
-        let _ = writeln!(output, "Name: {name}");
+        let _ = writeln!(output, "Name: {}", field(name));
     }
     if let Some(extension) = &report.extension {
-        let _ = writeln!(output, "Extension: {extension}");
+        let _ = writeln!(output, "Extension: {}", field(extension));
     }
     let _ = writeln!(output, "Kind: {}", report.kind);
     if let Some(target) = &report.target {
-        let _ = writeln!(output, "Target: {target}");
+        let _ = writeln!(output, "Target: {}", field(target));
     }
     let _ = writeln!(output, "Size: {} bytes", report.size_bytes);
     let _ = writeln!(
